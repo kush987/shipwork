@@ -21,6 +21,8 @@ output "acr_login_server" {
 
 output "image_repository" {
   value = "${var.project}-backend"
+  # Ties the output to the registry so it is saved by the registry-only (-target) apply of "up".
+  depends_on = [azurerm_container_registry.this]
 }
 
 output "container_apps" {
@@ -34,6 +36,8 @@ output "web_mode" {
 
 output "web_image_repository" {
   value = "${var.project}-web"
+  # Ties the output to the registry so it is saved by the registry-only (-target) apply of "up".
+  depends_on = [azurerm_container_registry.this]
 }
 
 output "web_app" {

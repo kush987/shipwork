@@ -69,6 +69,12 @@ jobs:
             echo "::notice::${{ inputs.environment }} is down: nothing deployed. Bring it up with Actions → Environment → up."
           else
             echo "exists=true" >> "$GITHUB_OUTPUT"
+            # Never push to a repository named "null".
+            for k in image_repository web_image_repository; do
+              if [ "$(jq -r ".$k.value" /tmp/tf.json)" = "null" ]; then
+                echo "::error::Terraform output $k is missing"; exit 1
+              fi
+            done
           fi
           # During "up", the first pass runs when only the registry exists: push images, skip the rest.
           if [ "$(jq -r '.url.value' /tmp/tf.json)" = "null" ]; then
