@@ -1,6 +1,9 @@
 environment = "prod"
-# subscription_id and atlas_org_id come from TF_VAR_* (GitHub variables), not this file.
-location = "centralindia"
+# subscription_id comes from TF_VAR_subscription_id; mongo_uri from the GitHub secret MONGO_URI_PROD.
+
+# Your own MongoDB cluster instead of one Terraform creates in Atlas.
+create_atlas_cluster = false
+location             = "centralindia"
 
 atlas_region        = "INDIA_CENTRAL"
 atlas_instance_size = "M30"
@@ -15,7 +18,7 @@ apps = {
 }
 
 allow_signup          = false
-platform_admin_emails = []
+platform_admin_emails = ["kushalrajak1999@gmail.com"]
 custom_domain         = "" # e.g. app.example.com
 
 # Realtime (centrifugo.tf). Set realtime_tenant to the workspace id after the first owner exists, then apply.

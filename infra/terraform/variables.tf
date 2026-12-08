@@ -142,6 +142,10 @@ variable "mongo_uri" {
   type        = string
   default     = ""
   sensitive   = true
+  validation {
+    condition     = var.create_atlas_cluster || can(regex("^mongodb(\\+srv)?://", var.mongo_uri))
+    error_message = "create_atlas_cluster = false needs mongo_uri (GitHub secret MONGO_URI_STAGING / MONGO_URI_PROD): mongodb+srv://user:pass@host/shipflow"
+  }
 }
 
 variable "business_mongo_uri" {

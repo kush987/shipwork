@@ -60,6 +60,9 @@ jobs:
     if: github.event_name == 'pull_request'
     needs: check
     runs-on: ubuntu-latest
+    env:
+      # Your own MongoDB (create_atlas_cluster = false): one repo secret per environment.
+      TF_VAR_mongo_uri: ${{ matrix.environment == 'prod' && secrets.MONGO_URI_PROD || secrets.MONGO_URI_STAGING }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +87,9 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: check
     runs-on: ubuntu-latest
+    env:
+      # Your own MongoDB (create_atlas_cluster = false): one repo secret per environment.
+      TF_VAR_mongo_uri: ${{ matrix.environment == 'prod' && secrets.MONGO_URI_PROD || secrets.MONGO_URI_STAGING }}
     strategy:
       max-parallel: 1 # staging first, then prod
       matrix:
