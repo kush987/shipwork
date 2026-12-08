@@ -47,6 +47,9 @@
 
 After that, merging to `main` is the whole release process.
 
+**Staging only to start:** prod jobs (Terraform plan/apply, Deploy) are skipped until the repo variable
+`PROD_ENABLED` is `true`. To add prod: do step 4 for `prod`, then `gh variable set PROD_ENABLED --body true`.
+
 ## Things to know
 
 - **`DATA_ENCRYPTION_KEY` must never change.** Terraform generates it once (`prevent_destroy`) and

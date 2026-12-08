@@ -33,6 +33,8 @@ jobs:
       image_tag: ${{ github.sha }}
 
   prod:
+    # Off until the repo variable PROD_ENABLED is 'true' (prod infrastructure exists).
+    if: vars.PROD_ENABLED == 'true'
     needs: staging
     uses: ./.github/workflows/_deploy.yml
     with:

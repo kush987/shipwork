@@ -66,7 +66,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        environment: [staging, prod]
+        # prod joins once the repo variable PROD_ENABLED is 'true'
+        environment: ${{ fromJSON(vars.PROD_ENABLED == 'true' && '["staging","prod"]' || '["staging"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -93,7 +94,7 @@ jobs:
     strategy:
       max-parallel: 1 # staging first, then prod
       matrix:
-        environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.environment)) || fromJSON('["staging","prod"]') }}
+        environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.environment)) || fromJSON(vars.PROD_ENABLED == 'true' && '["staging","prod"]' || '["staging"]') }}
     environment: ${{ matrix.environment }}
     concurrency:
       group: terraform-${{ matrix.environment }}
