@@ -1,21 +1,33 @@
 # Deploying ShipFlow on Azure
 
 ```
-                       Azure Front Door (one public origin, HTTPS)
-          /api/run/*  ─────────►  ca-…-runtime   (data plane, scales on concurrent requests)
-          /api/*      ─────────►  ca-…-api       (builder APIs + Swagger)
-          /*          ─────────►  Storage static website (React build, SPA fallback)
+   Default (cheapest)                                   use_front_door = true (custom domain, CDN)
+   https://ca-…-web.<env>.azurecontainerapps.io         https://<name>.azurefd.net or your domain
+   ca-…-web  (nginx: React build + proxy)               Azure Front Door
+     /api/run/*  ──► ca-…-runtime (internal ingress)      /api/run/* ──► ca-…-runtime
+     /api/*      ──► ca-…-api     (internal ingress)      /api/*     ──► ca-…-api
+     /*          ──► React build in the image             /*         ──► Storage static website
 
    Container Apps environment (VNet) ── ca-…-worker (BullMQ workers, no ingress, scales on CPU)
-        │ private endpoint                 │ NAT gateway (one static outbound IP)
-        ▼                                  ▼
-   Azure Managed Redis               MongoDB Atlas on Azure (IP allow-list = NAT IP)
-   (TLS, NoCluster, NoEviction)      (replica set: transactions + change streams)
+        │ private endpoint                 │ outbound: Azure's shared IPs, or one static NAT IP
+        ▼                                  ▼   (static_outbound_ip = true, ~$35/month)
+   Azure Managed Redis               MongoDB (replica set: transactions + change streams)
+   (TLS, NoCluster, NoEviction)
 
    Key Vault: MONGO_URI, REDIS_PASSWORD, DATA_ENCRYPTION_KEY, WEBHOOK_SECRET, OPS_TOKEN
    (values that must survive down/up come from GitHub secrets)
-   ACR: one backend image; APP_ROLE picks the plane
+   ACR: <project>-backend (APP_ROLE picks the plane) and <project>-web (nginx + React build)
 ```
+
+**Cost switches** (in `envs/<env>.tfvars`, both off by default):
+
+| Switch | Adds | Rough cost/month |
+|---|---|---|
+| `use_front_door = true` | Front Door + storage website; needed for `custom_domain` | ~$35 + traffic |
+| `static_outbound_ip = true` | NAT gateway + static IP, so MongoDB/APIs can allow-list one address | ~$35 |
+
+Without `static_outbound_ip`, the outbound address isn't fixed: allow `0.0.0.0/0` on Atlas (the password
+still protects it).
 
 | Path | What |
 |---|---|
@@ -66,7 +78,7 @@ After that, merging to `main` is the whole release process.
   and auth-provider secrets stored in MongoDB. It lives in GitHub secrets (copied into Key Vault on every up);
   keep a copy in a password manager too.
 - **Names are derived, not random** (`local.suffix`): an environment that goes down and up again keeps its
-  URL, registry, Key Vault and storage names. Only the outbound IP (`outbound_ip`) changes.
+  URL, registry, Key Vault and storage names. The outbound IP is shared/unfixed unless `static_outbound_ip`.
 - Terraform state contains secrets: the state storage account allows Entra ID auth only, with versioning.
 - Terraform ignores the container image (`ignore_changes`); deploys own it.
 - One-off scripts (`data:move-to-workspaces`, `workspace:owner`) run through `az containerapp exec`.
@@ -110,7 +122,7 @@ rather than Front Door.
 
 What survives: **MongoDB** (outside Terraform: workflows, records, users, workspaces) and the **GitHub
 secrets**. What's lost: work queued in Redis (pending async steps, delayed/waiting runs) and the
-outbound IP (update the Atlas access list after the next up, unless it allows `0.0.0.0/0`).
+static outbound IP if `static_outbound_ip` is on (update the Atlas access list after the next up).
 
 **Up:** Actions → **Environment** → Run: environment, `up`. Same names, same URL, same secrets.
 
@@ -126,8 +138,9 @@ az ad app delete --id "$(az ad app list --display-name shipflow-github-actions -
 
 ## Next hardening steps
 
-- Container App ingress is public; requests that skip Front Door can spoof `X-Forwarded-For`
-  (per-IP rate limits). Add a WAF policy on Front Door and/or check the `X-Azure-FDID` header in the app.
+- With `use_front_door = true`, the api/runtime apps also have public ingress; requests that skip Front Door
+  can spoof `X-Forwarded-For` (per-IP rate limits). Add a WAF policy and/or check `X-Azure-FDID` in the app.
+  (Default mode: only the web app is public.)
 - Scale workers on queue backlog (`GET /api/health/load` via a KEDA `metrics-api` rule) instead of CPU.
 - Atlas private endpoint instead of the NAT IP allow-list (needs M10+ and an Azure Private Link).
 - Alerts: Container App restarts, 5xx at Front Door, Redis memory, Atlas connections.

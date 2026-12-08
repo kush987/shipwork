@@ -1,6 +1,6 @@
 # The Container Apps environment runs in a VNet so that:
 #  - Redis is reachable only through a private endpoint, and
-#  - all outbound traffic leaves through one NAT IP, which is what Atlas allow-lists.
+#  - (static_outbound_ip = true) all outbound traffic leaves through one NAT IP that databases can allow-list.
 
 resource "azurerm_virtual_network" "this" {
   name                = "vnet-${local.name}"
@@ -33,6 +33,7 @@ resource "azurerm_subnet" "private_endpoints" {
 }
 
 resource "azurerm_public_ip" "nat" {
+  count               = var.static_outbound_ip ? 1 : 0
   name                = "pip-${local.name}-nat"
   location            = azurerm_resource_group.this.location
   resource_group_name = azurerm_resource_group.this.name
@@ -42,6 +43,7 @@ resource "azurerm_public_ip" "nat" {
 }
 
 resource "azurerm_nat_gateway" "this" {
+  count               = var.static_outbound_ip ? 1 : 0
   name                = "nat-${local.name}"
   location            = azurerm_resource_group.this.location
   resource_group_name = azurerm_resource_group.this.name
@@ -50,11 +52,13 @@ resource "azurerm_nat_gateway" "this" {
 }
 
 resource "azurerm_nat_gateway_public_ip_association" "this" {
-  nat_gateway_id       = azurerm_nat_gateway.this.id
-  public_ip_address_id = azurerm_public_ip.nat.id
+  count                = var.static_outbound_ip ? 1 : 0
+  nat_gateway_id       = azurerm_nat_gateway.this[0].id
+  public_ip_address_id = azurerm_public_ip.nat[0].id
 }
 
 resource "azurerm_subnet_nat_gateway_association" "apps" {
+  count          = var.static_outbound_ip ? 1 : 0
   subnet_id      = azurerm_subnet.apps.id
-  nat_gateway_id = azurerm_nat_gateway.this.id
+  nat_gateway_id = azurerm_nat_gateway.this[0].id
 }

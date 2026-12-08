@@ -5,6 +5,11 @@ environment = "staging"
 create_atlas_cluster = false
 location             = "centralindia"
 
+# Public entry: nginx web app on its free *.azurecontainerapps.io HTTPS address (no Front Door, no NAT).
+# Turn on for a custom domain / fixed outbound IP (~$35/month each).
+use_front_door     = false
+static_outbound_ip = false
+
 atlas_region        = "INDIA_CENTRAL"
 atlas_instance_size = "M10"
 

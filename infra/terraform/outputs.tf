@@ -1,5 +1,8 @@
 output "url" {
-  value = var.custom_domain != "" ? "https://${var.custom_domain}" : "https://${azurerm_cdn_frontdoor_endpoint.this.host_name}"
+  description = "Public address of the app (website + /api)."
+  value = (var.custom_domain != "" ? "https://${var.custom_domain}"
+    : var.use_front_door ? "https://${azurerm_cdn_frontdoor_endpoint.this[0].host_name}"
+  : "https://${azurerm_container_app.web[0].ingress[0].fqdn}")
 }
 
 # --- Read by the deploy workflow (terraform output -json) -------------------------------------------
@@ -24,16 +27,29 @@ output "container_apps" {
   value = { for k, v in azurerm_container_app.this : k => v.name }
 }
 
+# How the website is served: "container" (nginx web app, image <project>-web) or "frontdoor" (storage + Front Door).
+output "web_mode" {
+  value = var.use_front_door ? "frontdoor" : "container"
+}
+
+output "web_image_repository" {
+  value = "${var.project}-web"
+}
+
+output "web_app" {
+  value = var.use_front_door ? null : azurerm_container_app.web[0].name
+}
+
 output "web_storage_account" {
-  value = azurerm_storage_account.web.name
+  value = var.use_front_door ? azurerm_storage_account.web[0].name : null
 }
 
 output "frontdoor_profile" {
-  value = azurerm_cdn_frontdoor_profile.this.name
+  value = var.use_front_door ? azurerm_cdn_frontdoor_profile.this[0].name : null
 }
 
 output "frontdoor_endpoint" {
-  value = azurerm_cdn_frontdoor_endpoint.this.name
+  value = var.use_front_door ? azurerm_cdn_frontdoor_endpoint.this[0].name : null
 }
 
 # --- Operations ------------------------------------------------------------------------------------
@@ -43,14 +59,14 @@ output "key_vault_name" {
 }
 
 output "outbound_ip" {
-  description = "All backend traffic leaves from this IP (allow-list it on external databases/APIs)."
-  value       = azurerm_public_ip.nat.ip_address
+  description = "With static_outbound_ip: all backend traffic leaves from this IP (allow-list it on external databases/APIs)."
+  value       = var.static_outbound_ip ? azurerm_public_ip.nat[0].ip_address : null
 }
 
 output "custom_domain_dns" {
   description = "DNS records to create for the custom domain."
   value = var.custom_domain == "" ? null : {
-    cname = { name = var.custom_domain, value = azurerm_cdn_frontdoor_endpoint.this.host_name }
+    cname = { name = var.custom_domain, value = azurerm_cdn_frontdoor_endpoint.this[0].host_name }
     txt   = { name = "_dnsauth.${var.custom_domain}", value = azurerm_cdn_frontdoor_custom_domain.this[0].validation_token }
   }
 }

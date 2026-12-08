@@ -56,9 +56,10 @@ resource "mongodbatlas_database_user" "app" {
 
 # Only the Container Apps' NAT IP may connect.
 resource "mongodbatlas_project_ip_access_list" "apps" {
-  count      = var.create_atlas_cluster ? 1 : 0
+  # Without static_outbound_ip there is no single IP to allow: add 0.0.0.0/0 in Atlas yourself.
+  count      = var.create_atlas_cluster && var.static_outbound_ip ? 1 : 0
   project_id = mongodbatlas_project.this[0].id
-  ip_address = azurerm_public_ip.nat.ip_address
+  ip_address = azurerm_public_ip.nat[0].ip_address
   comment    = "${local.name} container apps (NAT)"
 }
 

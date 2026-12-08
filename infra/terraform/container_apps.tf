@@ -1,7 +1,9 @@
 # One image, three planes (backend/src/config/planes.ts):
-#   api     — builder/control-plane APIs + Swagger        (behind Front Door: /api/*)
-#   runtime — data plane only: /api/run/* and /api/health (behind Front Door: /api/run/*)
+#   api     — builder/control-plane APIs + Swagger        (public entry routes /api/* here)
+#   runtime — data plane only: /api/run/* and /api/health (public entry routes /api/run/* here)
 #   worker  — BullMQ workers, schedules, domain events     (no ingress)
+# Public entry: the nginx "web" app (web.tf), or Front Door with use_front_door = true. Without Front Door,
+# api and runtime have internal ingress only: reachable from the web app, not from the internet.
 
 resource "azurerm_container_app_environment" "this" {
   name                       = "cae-${local.name}"
@@ -23,8 +25,14 @@ resource "azurerm_container_app_environment" "this" {
 locals {
   image = "${azurerm_container_registry.this.login_server}/${var.project}-backend:${var.image_tag}"
 
+  # The browser origin(s) of the builder UI. The web app's address is derived from the environment's
+  # domain (not read from the app) so the backend apps don't depend on it.
+  web_app_name = "ca-${local.name}-web"
+  public_host = (var.use_front_door
+    ? azurerm_cdn_frontdoor_endpoint.this[0].host_name
+  : "${local.web_app_name}.${azurerm_container_app_environment.this.default_domain}")
   frontend_origins = compact([
-    "https://${azurerm_cdn_frontdoor_endpoint.this.host_name}",
+    "https://${local.public_host}",
     var.custom_domain != "" ? "https://${var.custom_domain}" : "",
   ])
 
@@ -33,7 +41,7 @@ locals {
     REDIS_HOST                  = azurerm_managed_redis.this.hostname
     REDIS_PORT                  = tostring(azurerm_managed_redis.this.default_database[0].port)
     REDIS_TLS                   = "true"
-    TRUST_PROXY                 = "true" # behind Front Door
+    TRUST_PROXY                 = "true" # behind Front Door / the web app
     CORS_ORIGINS                = join(",", local.frontend_origins)
     ALLOW_SIGNUP                = tostring(var.allow_signup)
     PLATFORM_ADMIN_EMAILS       = join(",", var.platform_admin_emails)
@@ -87,9 +95,11 @@ resource "azurerm_container_app" "this" {
   dynamic "ingress" {
     for_each = contains(local.http_apps, each.key) ? [1] : []
     content {
-      external_enabled = true
-      target_port      = 3000
-      transport        = "auto"
+      # Public only behind Front Door; otherwise internal, reached by the web app over the environment network.
+      external_enabled           = var.use_front_door
+      allow_insecure_connections = !var.use_front_door
+      target_port                = 3000
+      transport                  = "auto"
       traffic_weight {
         latest_revision = true
         percentage      = 100

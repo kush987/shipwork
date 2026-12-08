@@ -57,96 +57,119 @@ jobs:
         id: tf
         working-directory: infra/terraform
         run: |
-          terraform init -input=false -backend-config=envs/${{ inputs.environment }}.backend.hcl >/dev/null
+          terraform init -input=false -backend-config="envs/${{ inputs.environment }}.backend.hcl" >/dev/null
           terraform output -json > /tmp/tf.json
-          for k in url resource_group acr_name acr_login_server image_repository web_storage_account frontdoor_profile frontdoor_endpoint; do
+          for k in url resource_group acr_name acr_login_server image_repository web_image_repository web_mode web_app web_storage_account frontdoor_profile frontdoor_endpoint; do
             echo "$k=$(jq -r ".$k.value" /tmp/tf.json)" >> "$GITHUB_OUTPUT"
           done
           echo "apps=$(jq -c '.container_apps.value' /tmp/tf.json)" >> "$GITHUB_OUTPUT"
-          # After a bootstrap apply only the registry exists: push the image, skip the rest.
-          if [ "$(jq -r '.web_storage_account.value' /tmp/tf.json)" = "null" ]; then
+          # Environment down (no registry): nothing to deploy to.
+          if [ "$(jq -r '.acr_name.value' /tmp/tf.json)" = "null" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${{ inputs.environment }} is down: nothing deployed. Bring it up with Actions → Environment → up."
+          else
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+          # During "up", the first pass runs when only the registry exists: push images, skip the rest.
+          if [ "$(jq -r '.url.value' /tmp/tf.json)" = "null" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Only the registry exists yet. Image pushed; now run Terraform apply for ${{ inputs.environment }}."
+            echo "::notice::Only the registry exists yet: images pushed, rollout skipped."
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
           az config set extension.use_dynamic_install=yes_without_prompt >/dev/null
 
-      # --- Backend image -------------------------------------------------------------------------
+      # --- Images (backend, and the website as an nginx image) -----------------------------------
 
-      - name: Build and push image
-        if: inputs.source_registry == ''
+      - name: Build and push images
+        if: steps.tf.outputs.exists == 'true' && inputs.source_registry == ''
         env:
-          IMAGE: ${{ steps.tf.outputs.acr_login_server }}/${{ steps.tf.outputs.image_repository }}
+          REGISTRY: ${{ steps.tf.outputs.acr_login_server }}
+          BACKEND: ${{ steps.tf.outputs.image_repository }}
+          WEB: ${{ steps.tf.outputs.web_image_repository }}
         run: |
           az acr login -n "${{ steps.tf.outputs.acr_name }}"
-          docker build -t "$IMAGE:$TAG" -t "$IMAGE:latest" backend
-          docker push --all-tags "$IMAGE"
+          docker build -t "$REGISTRY/$BACKEND:$TAG" -t "$REGISTRY/$BACKEND:latest" backend
+          docker push --all-tags "$REGISTRY/$BACKEND"
+          docker build -t "$REGISTRY/$WEB:$TAG" -t "$REGISTRY/$WEB:latest" frontend
+          docker push --all-tags "$REGISTRY/$WEB"
 
-      - name: Promote image from ${{ inputs.source_registry }}
-        if: inputs.source_registry != ''
+      - name: Promote images from ${{ inputs.source_registry }}
+        if: steps.tf.outputs.exists == 'true' && inputs.source_registry != ''
         env:
-          REPO: ${{ steps.tf.outputs.image_repository }}
+          SOURCE: ${{ inputs.source_registry }}
         run: |
-          # The exact image tested in the previous environment, not a rebuild.
-          az acr import -n "${{ steps.tf.outputs.acr_name }}" --force \
-            --source "${{ inputs.source_registry }}/$REPO:$TAG" \
-            --image "$REPO:$TAG" --image "$REPO:latest"
+          # The exact images tested in the previous environment, not a rebuild.
+          for repo in "${{ steps.tf.outputs.image_repository }}" "${{ steps.tf.outputs.web_image_repository }}"; do
+            az acr import -n "${{ steps.tf.outputs.acr_name }}" --force \
+              --source "$SOURCE/$repo:$TAG" --image "$repo:$TAG" --image "$repo:latest"
+          done
 
-      - name: Roll out backend
+      - name: Roll out
         if: steps.tf.outputs.ready == 'true'
         env:
-          IMAGE: ${{ steps.tf.outputs.acr_login_server }}/${{ steps.tf.outputs.image_repository }}:${{ inputs.image_tag }}
+          REGISTRY: ${{ steps.tf.outputs.acr_login_server }}
+          BACKEND: ${{ steps.tf.outputs.image_repository }}
+          WEB: ${{ steps.tf.outputs.web_image_repository }}
+          WEB_APP: ${{ steps.tf.outputs.web_app }}
           RG: ${{ steps.tf.outputs.resource_group }}
           APPS: ${{ steps.tf.outputs.apps }}
         run: |
-          # Workers first (they pick up queued jobs with the new code), then the HTTP planes.
+          # Workers first (they pick up queued jobs with the new code), then the HTTP planes, then the website.
           for role in worker runtime api; do
             app=$(jq -r ".$role" <<<"$APPS")
             echo "→ $app"
-            az containerapp update -n "$app" -g "$RG" --image "$IMAGE" -o none
+            az containerapp update -n "$app" -g "$RG" --image "$REGISTRY/$BACKEND:$TAG" -o none
           done
+          if [ "$WEB_APP" != "null" ]; then
+            echo "→ $WEB_APP"
+            az containerapp update -n "$WEB_APP" -g "$RG" --image "$REGISTRY/$WEB:$TAG" -o none
+          fi
 
-      # --- Frontend ------------------------------------------------------------------------------
+      # --- Website on Front Door (use_front_door = true only) ------------------------------------
 
       - uses: actions/setup-node@v4
-        if: steps.tf.outputs.ready == 'true'
+        if: steps.tf.outputs.ready == 'true' && steps.tf.outputs.web_mode == 'frontdoor'
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Build frontend
-        if: steps.tf.outputs.ready == 'true'
+        if: steps.tf.outputs.ready == 'true' && steps.tf.outputs.web_mode == 'frontdoor'
         working-directory: frontend
         run: npm ci && npm run build
 
       - name: Upload frontend
-        if: steps.tf.outputs.ready == 'true'
+        if: steps.tf.outputs.ready == 'true' && steps.tf.outputs.web_mode == 'frontdoor'
         env:
           SA: ${{ steps.tf.outputs.web_storage_account }}
         run: |
           # Hashed assets are immutable; index.html must always be revalidated.
-          az storage blob upload-batch --auth-mode login --account-name "$SA" -d '$web' -s frontend/dist \
+          az storage blob upload-batch --auth-mode login --account-name "$SA" -d "\$web" -s frontend/dist \
             --overwrite --pattern 'assets/*' --content-cache-control 'public, max-age=31536000, immutable' -o none
-          az storage blob upload-batch --auth-mode login --account-name "$SA" -d '$web' -s frontend/dist \
+          az storage blob upload-batch --auth-mode login --account-name "$SA" -d "\$web" -s frontend/dist \
             --overwrite --content-cache-control 'no-cache' -o none
 
       - name: Purge Front Door cache
-        if: steps.tf.outputs.ready == 'true'
+        if: steps.tf.outputs.ready == 'true' && steps.tf.outputs.web_mode == 'frontdoor'
         run: |
           az afd endpoint purge -g "${{ steps.tf.outputs.resource_group }}" \
             --profile-name "${{ steps.tf.outputs.frontdoor_profile }}" \
             --endpoint-name "${{ steps.tf.outputs.frontdoor_endpoint }}" \
             --content-paths '/*' --no-wait
 
+      # --- Check ---------------------------------------------------------------------------------
+
       - name: Smoke test
         if: steps.tf.outputs.ready == 'true'
         env:
           URL: ${{ steps.tf.outputs.url }}
         run: |
-          for i in {1..30}; do
-            curl -fsS "$URL/api/health" && echo && exit 0
+          for _ in {1..30}; do
+            if curl -fsS "$URL/api/health" && curl -fsS -o /dev/null "$URL/"; then
+              echo; echo "### Live at $URL" >> "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
             sleep 10
           done
-          echo "::error::$URL/api/health did not answer"; exit 1
+          echo "::error::$URL did not answer (website or /api/health)"; exit 1

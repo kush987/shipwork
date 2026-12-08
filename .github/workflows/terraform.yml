@@ -89,4 +89,6 @@ jobs:
     with:
       environment: ${{ matrix.environment }}
       action: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'apply' }}
+      # A merge updates an environment that is up; it never creates one that is down.
+      only_if_up: true
     secrets: inherit

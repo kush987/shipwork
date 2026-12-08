@@ -16,6 +16,10 @@ on:
         description: Extra -target flags (apply only), e.g. to create just the registry first
         type: string
         default: ""
+      only_if_up:
+        description: Skip (instead of creating everything) when the environment is down. Only "Environment → up" creates one.
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -60,8 +64,20 @@ jobs:
 
       - run: terraform init -input=false -backend-config="envs/$ENV.backend.hcl"
 
+      - name: Is the environment up?
+        id: state
+        run: |
+          if terraform state list | grep -q '^azurerm_container_registry.this$'; then
+            echo "up=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "up=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.only_if_up }}" = "true" ]; then
+              echo "::notice::$ENV is down: nothing applied. Bring it up with Actions → Environment → up."
+            fi
+          fi
+
       - name: Plan
-        if: inputs.action == 'plan' || inputs.action == 'apply'
+        if: (inputs.action == 'plan' || inputs.action == 'apply') && (!inputs.only_if_up || steps.state.outputs.up == 'true')
         env:
           TARGETS: ${{ inputs.targets }}
         run: |
@@ -75,7 +91,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply
-        if: inputs.action == 'apply'
+        if: inputs.action == 'apply' && (!inputs.only_if_up || steps.state.outputs.up == 'true')
         run: terraform apply -input=false tfplan
 
       - name: Destroy

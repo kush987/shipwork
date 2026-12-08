@@ -93,10 +93,41 @@ variable "platform_admin_emails" {
   default     = []
 }
 
+variable "use_front_door" {
+  description = <<-EOT
+    true: Azure Front Door (~$35/month + traffic) serves the site from Blob Storage and routes /api to the apps;
+    supports custom_domain. false: a small nginx container app ("web") does the same at its free
+    *.azurecontainerapps.io HTTPS address, and api/runtime are reachable only inside the environment.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "static_outbound_ip" {
+  description = "true: NAT gateway + static public IP (~$35/month) so external databases/APIs can allow-list one IP. false: Azure's shared outbound addresses (allow-list 0.0.0.0/0 on Atlas)."
+  type        = bool
+  default     = false
+}
+
 variable "custom_domain" {
   description = "Optional custom host name (e.g. app.example.com) on Front Door. Empty: use the *.azurefd.net host."
   type        = string
   default     = ""
+  validation {
+    condition     = var.custom_domain == "" || var.use_front_door
+    error_message = "custom_domain needs use_front_door = true."
+  }
+}
+
+variable "web" {
+  description = "Sizing of the nginx web app (use_front_door = false)."
+  type = object({
+    cpu          = number
+    memory       = string
+    min_replicas = number
+    max_replicas = number
+  })
+  default = { cpu = 0.25, memory = "0.5Gi", min_replicas = 1, max_replicas = 3 }
 }
 
 # --- Redis -----------------------------------------------------------------------------------------
