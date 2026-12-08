@@ -46,14 +46,20 @@ if [[ -z "$APP_ID" ]]; then
 fi
 SP_ID="$(az ad sp show --id "$APP_ID" --query id -o tsv 2>/dev/null || az ad sp create --id "$APP_ID" --query id -o tsv)"
 
+# The subject GitHub puts in its OIDC token. Repos with "immutable subjects" add the numeric owner/repo
+# ids (repo:owner@123/name@456:…); ask GitHub which form this repo uses, else assume the classic one.
+SUB_PREFIX="$(gh api "repos/$REPO/actions/oidc/customization/sub" --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
+SUB_PREFIX="${SUB_PREFIX:-repo:$REPO}"
+echo "   OIDC subject prefix: $SUB_PREFIX"
+
 # Which GitHub jobs may sign in: PR plans, main-branch runs, and the two deployment environments.
 for subject in "pull_request" "ref:refs/heads/main" "environment:staging" "environment:prod"; do
-  name="gh-$(echo "$subject" | tr ':/' '--')"
+  name="gh-$(echo "$SUB_PREFIX:$subject" | tr ':/@' '---' | cut -c1-120)"
   if ! az ad app federated-credential show --id "$APP_ID" --federated-credential-id "$name" -o none 2>/dev/null; then
     az ad app federated-credential create --id "$APP_ID" -o none --parameters "{
       \"name\": \"$name\",
       \"issuer\": \"https://token.actions.githubusercontent.com\",
-      \"subject\": \"repo:$REPO:$subject\",
+      \"subject\": \"$SUB_PREFIX:$subject\",
       \"audiences\": [\"api://AzureADTokenExchange\"]
     }"
   fi
