@@ -15,8 +15,9 @@ resource "azurerm_managed_redis" "this" {
     client_protocol                    = "Encrypted"
     clustering_policy                  = "NoCluster"
     eviction_policy                    = "NoEviction"
-    # Queues survive a restart.
-    persistence_append_only_file_backup_frequency = "1s"
+    # Queues survive a restart. Azure allows persistence only with high availability, so without it
+    # (cheap staging) a Redis restart loses queued steps and delayed runs; workflows and data are in MongoDB.
+    persistence_append_only_file_backup_frequency = var.redis_high_availability ? "1s" : null
   }
 }
 
