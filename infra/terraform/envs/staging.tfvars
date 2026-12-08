@@ -16,11 +16,20 @@ atlas_instance_size = "M10"
 redis_sku               = "Balanced_B0"
 redis_high_availability = false
 
+# Low-cost staging: smallest size (0.25 vCPU / 0.5 GiB), and web/api/runtime scale to zero when idle —
+# the first request after ~5 idle minutes waits ~10-20 s while they start. The worker stays at 1:
+# it runs schedules, record triggers and queued steps (backend: runsWorker()).
 apps = {
-  api     = { cpu = 0.5, memory = "1Gi", min_replicas = 1, max_replicas = 2, sandbox_threads = 1 }
-  runtime = { cpu = 0.5, memory = "1Gi", min_replicas = 1, max_replicas = 3, sandbox_threads = 1 }
-  worker  = { cpu = 0.5, memory = "1Gi", min_replicas = 1, max_replicas = 3, sandbox_threads = 1 }
+  api     = { cpu = 0.25, memory = "0.5Gi", min_replicas = 0, max_replicas = 2, sandbox_threads = 1 }
+  runtime = { cpu = 0.25, memory = "0.5Gi", min_replicas = 0, max_replicas = 3, sandbox_threads = 1 }
+  worker  = { cpu = 0.25, memory = "0.5Gi", min_replicas = 1, max_replicas = 3, sandbox_threads = 1 }
 }
+
+web = { cpu = 0.25, memory = "0.5Gi", min_replicas = 0, max_replicas = 2 }
+
+# Fewer steps at once per worker, to fit 0.5 GiB.
+worker_concurrency = 5
+event_concurrency  = 10
 
 allow_signup          = true
 platform_admin_emails = ["kushalrajak1999@gmail.com"]
