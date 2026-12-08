@@ -7,8 +7,9 @@ resource "azurerm_key_vault" "this" {
   tenant_id                  = data.azurerm_client_config.current.tenant_id
   sku_name                   = "standard"
   rbac_authorization_enabled = true
-  purge_protection_enabled   = var.environment == "prod"
-  soft_delete_retention_days = 30
+  # Off: "down" purges the vault so "up" can reuse its name. Values that matter are kept in GitHub secrets.
+  purge_protection_enabled   = false
+  soft_delete_retention_days = 7
   tags                       = local.tags
 }
 
@@ -25,32 +26,18 @@ resource "azurerm_role_assignment" "apps_kv_user" {
   principal_id         = azurerm_user_assigned_identity.apps.principal_id
 }
 
-# --- Generated secrets -----------------------------------------------------------------------------
-
-# Encrypts workspace database connection strings and auth-provider secrets.
-# NEVER rotate or lose this value: data encrypted with it becomes unreadable.
-resource "random_bytes" "data_encryption_key" {
-  length = 32
-  lifecycle { prevent_destroy = true }
-}
-
-resource "random_password" "webhook_secret" {
-  length  = 48
-  special = false
-}
-
-resource "random_password" "ops_token" {
-  length  = 48
-  special = false
-}
+# --- Secrets ---------------------------------------------------------------------------------------
+# DATA_ENCRYPTION_KEY, WEBHOOK_SECRET and OPS_TOKEN come from GitHub secrets (variables.tf), not from
+# Terraform's random provider: an environment taken down and up again must get the same values back,
+# otherwise data encrypted in MongoDB becomes unreadable and webhook senders / monitoring break.
 
 locals {
   secrets = merge({
     "mongo-uri"           = local.mongo_uri
     "redis-password"      = azurerm_managed_redis.this.default_database[0].primary_access_key
-    "data-encryption-key" = random_bytes.data_encryption_key.base64
-    "webhook-secret"      = random_password.webhook_secret.result
-    "ops-token"           = random_password.ops_token.result
+    "data-encryption-key" = var.data_encryption_key
+    "webhook-secret"      = var.webhook_secret
+    "ops-token"           = var.ops_token
     }, local.has_business_mongo ? { "business-mongo-uri" = local.business_mongo_uri } : {}
   )
   has_business_mongo = var.create_atlas_cluster || var.business_mongo_uri != ""

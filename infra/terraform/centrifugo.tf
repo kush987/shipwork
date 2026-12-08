@@ -8,16 +8,10 @@
 # Redis: the existing Managed Redis (own key prefix), so replicas share connections/channels — no sticky sessions.
 # Option names below are Centrifugo v6 (env = CENTRIFUGO_ + config path with "_"), checked against v6.10.3.
 
-resource "random_password" "centrifugo_api_key" {
-  count   = local.realtime_enabled ? 1 : 0
-  length  = 48
-  special = false
-}
-
 resource "azurerm_key_vault_secret" "centrifugo_api_key" {
   count        = local.realtime_enabled ? 1 : 0
   name         = "centrifugo-api-key"
-  value        = random_password.centrifugo_api_key[0].result
+  value        = var.centrifugo_api_key
   key_vault_id = azurerm_key_vault.this.id
 
   depends_on = [azurerm_role_assignment.deployer_kv_officer]

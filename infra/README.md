@@ -13,6 +13,7 @@
    (TLS, NoCluster, NoEviction)      (replica set: transactions + change streams)
 
    Key Vault: MONGO_URI, REDIS_PASSWORD, DATA_ENCRYPTION_KEY, WEBHOOK_SECRET, OPS_TOKEN
+   (values that must survive down/up come from GitHub secrets)
    ACR: one backend image; APP_ROLE picks the plane
 ```
 
@@ -25,36 +26,47 @@
 | `.github/workflows/ci.yml` | PRs: backend typecheck/tests/build, frontend build, Docker build |
 | `.github/workflows/deploy.yml` | `main`: CI → staging → (approval) → prod, same image promoted |
 | `.github/workflows/terraform.yml` | PRs: plan both envs. `main`: apply staging → (approval) → prod |
+| `.github/workflows/environment.yml` | One click: bring an environment **up** from nothing, or take it **down** |
 
 ## First-time setup
 
 1. **Bootstrap** (as a subscription Owner): `infra/scripts/bootstrap.sh <subscription-id> <owner/repo>`.
    Commit the updated `envs/*.backend.hcl`.
-2. **GitHub**: add the variables/secrets the script prints, and environments `staging` and `prod`
-   (give `prod` required reviewers).
-3. **MongoDB Atlas**: create an org service account (Organization Project Creator) for the secrets.
-   Using your own MongoDB instead? Set `create_atlas_cluster = false` and pass `TF_VAR_mongo_uri`.
-4. **Registry first** — the apps can't start before an image exists:
-   - Actions → *Terraform* → Run: `staging`, `apply`, **bootstrap ✓** (repeat for `prod`)
-   - Actions → *Deploy* → Run (pushes the image; app steps are skipped)
-   - Actions → *Terraform* → Run: `staging`, `apply` (repeat for `prod`) — creates everything else
-   - Actions → *Deploy* → Run — frontend upload, rollout, smoke test
-5. Create the first owner account (or set `allow_signup = true`):
+2. **GitHub variables** (printed by the script): `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`.
+   Environments `staging` and `prod` (give `prod` required reviewers).
+3. **GitHub secrets, once per environment** (`_STAGING` / `_PROD`). They outlive every down/up, so
+   generate them once and **also keep a copy in a password manager** — GitHub can't show them again:
+   ```bash
+   ENV=STAGING
+   gh secret set MONGO_URI_$ENV                       # paste: mongodb+srv://user:pass@host/<db>?retryWrites=true&w=majority
+   openssl rand -base64 32 | tee /dev/tty | gh secret set DATA_ENCRYPTION_KEY_$ENV   # copy what it prints
+   openssl rand -hex 24    | gh secret set WEBHOOK_SECRET_$ENV
+   openssl rand -hex 24    | gh secret set OPS_TOKEN_$ENV
+   # only with realtime_tenant set: openssl rand -hex 24 | gh secret set CENTRIFUGO_API_KEY_$ENV
    ```
-   az containerapp exec -n ca-shipflow-prod-api -g rg-shipflow-prod --command \
+   (Terraform-managed Atlas instead of your own MongoDB: `create_atlas_cluster = true`, plus `ATLAS_ORG_ID`
+   and `MONGODB_ATLAS_CLIENT_ID/SECRET`.)
+4. **Bring it up:** Actions → **Environment** → Run: `staging`, `up`. About 40 minutes: registry → image →
+   everything else → deploy (frontend, rollout, smoke test).
+5. Sign up with an email listed in `platform_admin_emails` (or, with `allow_signup = false`, create the owner):
+   ```
+   az containerapp exec -n ca-shipflow-staging-api -g rg-shipflow-staging --command \
      "node dist/scripts/create-workspace-owner.js --tenant acme --email you@example.com --password '…'"
    ```
 
 After that, merging to `main` is the whole release process.
 
 **Staging only to start:** prod jobs (Terraform plan/apply, Deploy) are skipped until the repo variable
-`PROD_ENABLED` is `true`. To add prod: do step 4 for `prod`, then `gh variable set PROD_ENABLED --body true`.
+`PROD_ENABLED` is `true`. To add prod: step 3 with `ENV=PROD`, step 4 with `prod`, then
+`gh variable set PROD_ENABLED --body true`.
 
 ## Things to know
 
-- **`DATA_ENCRYPTION_KEY` must never change.** Terraform generates it once (`prevent_destroy`) and
-  stores it in Key Vault and in state; losing it makes workspace DB credentials unreadable.
-  Back it up somewhere outside Azure.
+- **`DATA_ENCRYPTION_KEY_<ENV>` must never change or get lost.** It encrypts workspace DB connection strings
+  and auth-provider secrets stored in MongoDB. It lives in GitHub secrets (copied into Key Vault on every up);
+  keep a copy in a password manager too.
+- **Names are derived, not random** (`local.suffix`): an environment that goes down and up again keeps its
+  URL, registry, Key Vault and storage names. Only the outbound IP (`outbound_ip`) changes.
 - Terraform state contains secrets: the state storage account allows Entra ID auth only, with versioning.
 - Terraform ignores the container image (`ignore_changes`); deploys own it.
 - One-off scripts (`data:move-to-workspaces`, `workspace:owner`) run through `az containerapp exec`.
@@ -80,7 +92,7 @@ workflow "HTTP request" step ── POST …/api/publish (X-API-Key) ──► c
    - `/ws/rpc` → `{"result": {"data": {…}}}` (method in `request.body.method`, payload in `request.body.data`)
 3. Push from any workflow with an *HTTP request* step: URL = `terraform output realtime_publish_url`, headers
    `{"content-type":"application/json","X-API-Key":"<key>"}`, body `{"channel":"orders:{{shipment.orderId}}","data":{…}}`.
-   Key: `az keyvault secret show --vault-name <kv> -n centrifugo-api-key --query value -o tsv`.
+   Key: the GitHub secret `CENTRIFUGO_API_KEY_<ENV>` (also in Key Vault as `centrifugo-api-key`).
 4. Client (`centrifuge` npm, v6): `new Centrifuge(realtime_url, { headers: { Authorization: 'Bearer ' + appJwt } })`.
    Browsers can't set WebSocket headers, so the SDK sends them in the connect frame (forwarded as `emulated_headers`);
    don't use `token`/`getToken` — that's Centrifugo's own JWT and skips the connect workflow.
@@ -90,45 +102,22 @@ come from Centrifugo, so per-IP rate limits on `/ws/*` see one IP — rely on pe
 become terminal disconnects (no reconnect loop). Custom domain: add it on the Container App (managed certificate)
 rather than Front Door.
 
-## Tearing an environment down
+## Down and up again
 
-Deletes the environment's data (Atlas cluster and its backups, Redis, uploaded frontend).
+**Down:** Actions → **Environment** → Run: environment, `down`, confirm = the environment name
+(`prod` waits for its reviewers). Everything Terraform created is deleted and stops costing money
+(the Key Vault is purged so the next up can reuse its name).
 
-**From GitHub (recommended):** Actions → *Terraform* → Run: environment, action `destroy`,
-confirm_destroy = the environment name. `prod` waits for its reviewers.
+What survives: **MongoDB** (outside Terraform: workflows, records, users, workspaces) and the **GitHub
+secrets**. What's lost: work queued in Redis (pending async steps, delayed/waiting runs) and the
+outbound IP (update the Atlas access list after the next up, unless it allows `0.0.0.0/0`).
 
-**From your machine** (`az login` as an Owner). Key Vault access belongs to whoever applied
-(the GitHub identity), so first grant yourself "Key Vault Secrets Officer" on the vault:
+**Up:** Actions → **Environment** → Run: environment, `up`. Same names, same URL, same secrets.
 
-```bash
-cd infra/terraform
-ENV=staging   # or prod
-export ARM_SUBSCRIPTION_ID=<subscription-id> TF_VAR_subscription_id=<subscription-id>
-export TF_VAR_atlas_org_id=<atlas-org-id>
-export MONGODB_ATLAS_CLIENT_ID=<…> MONGODB_ATLAS_CLIENT_SECRET=<…>
+From a terminal instead: `gh workflow run Environment -f environment=staging -f action=down -f confirm=staging`
+(or `-f action=up`).
 
-terraform init -reconfigure -backend-config=envs/$ENV.backend.hcl
-
-az role assignment create --role "Key Vault Secrets Officer" \
-  --assignee "$(az ad signed-in-user show --query id -o tsv)" \
-  --scope "$(az keyvault show -n "$(terraform output -raw key_vault_name)" --query id -o tsv)"
-
-# Optional: keep the encryption key (needed to read any data you restore elsewhere)
-az keyvault secret show --vault-name "$(terraform output -raw key_vault_name)" \
-  -n data-encryption-key --query value -o tsv > data-encryption-key.$ENV.txt
-
-# prod only: lift Atlas termination protection first
-terraform apply -var-file=envs/$ENV.tfvars -var allow_destroy=true \
-  -target=mongodbatlas_advanced_cluster.this
-
-# The key is protected from destroy; drop it from state (it exists only in state + Key Vault)
-terraform state rm random_bytes.data_encryption_key
-
-terraform destroy -var-file=envs/$ENV.tfvars -var allow_destroy=true
-```
-
-Key Vault is soft-deleted (prod: purge protection, kept 30 days, no cost). Bootstrap resources are
-outside Terraform; remove them only when every environment is gone:
+Bootstrap resources are outside Terraform; remove them only when every environment is gone:
 
 ```bash
 az group delete -n rg-shipflow-tfstate --yes

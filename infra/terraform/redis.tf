@@ -2,7 +2,7 @@
 # BullMQ needs: no clustering (its Lua scripts touch many keys) and no eviction (jobs are durable data).
 
 resource "azurerm_managed_redis" "this" {
-  name                      = "redis-${local.name}-${random_string.suffix.result}"
+  name                      = "redis-${local.name}-${local.suffix}"
   location                  = azurerm_resource_group.this.location
   resource_group_name       = azurerm_resource_group.this.name
   sku_name                  = var.redis_sku

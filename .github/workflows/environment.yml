@@ -1,0 +1,104 @@
+# One click to bring a whole environment up from nothing, or take it down.
+#
+#   up:   registry → backend image → all other infrastructure → deploy (frontend, rollout, smoke test)
+#         Safe to run on an environment that is already up: every stage only does what's missing.
+#   down: terraform destroy (type the environment name in "confirm"). MongoDB is outside Terraform and
+#         keeps its data; secrets live in GitHub secrets, so the next "up" gets the same values back.
+name: Environment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, prod]
+      action:
+        type: choice
+        options: [up, down]
+      confirm:
+        description: For "down", type the environment name again
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: environment-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    env:
+      ENV: ${{ inputs.environment }}
+      ACTION: ${{ inputs.action }}
+      CONFIRM: ${{ inputs.confirm }}
+      # Only whether each secret exists is checked here; values never reach the log.
+      HAS_MONGO: ${{ secrets[format('MONGO_URI_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] != '' }}
+      HAS_KEY: ${{ secrets[format('DATA_ENCRYPTION_KEY_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] != '' }}
+      HAS_WEBHOOK: ${{ secrets[format('WEBHOOK_SECRET_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] != '' }}
+      HAS_OPS: ${{ secrets[format('OPS_TOKEN_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] != '' }}
+    steps:
+      - name: Check inputs and secrets
+        run: |
+          if [ "$ACTION" = "down" ] && [ "$CONFIRM" != "$ENV" ]; then
+            echo "::error::To take $ENV down, type '$ENV' in the confirm box"; exit 1
+          fi
+          SUFFIX=$( [ "$ENV" = prod ] && echo PROD || echo STAGING )
+          missing=""
+          [ "$HAS_MONGO" = true ]   || missing="$missing MONGO_URI_$SUFFIX"
+          [ "$HAS_KEY" = true ]     || missing="$missing DATA_ENCRYPTION_KEY_$SUFFIX"
+          [ "$HAS_WEBHOOK" = true ] || missing="$missing WEBHOOK_SECRET_$SUFFIX"
+          [ "$HAS_OPS" = true ]     || missing="$missing OPS_TOKEN_$SUFFIX"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing GitHub secrets:$missing (see infra/README.md)"; exit 1
+          fi
+          echo "$ACTION $ENV: inputs and secrets OK"
+
+  # --- down ------------------------------------------------------------------------------------------
+
+  down:
+    if: inputs.action == 'down'
+    needs: preflight
+    uses: ./.github/workflows/_terraform.yml
+    with:
+      environment: ${{ inputs.environment }}
+      action: destroy
+    secrets: inherit
+
+  # --- up --------------------------------------------------------------------------------------------
+
+  registry:
+    if: inputs.action == 'up'
+    needs: preflight
+    uses: ./.github/workflows/_terraform.yml
+    with:
+      environment: ${{ inputs.environment }}
+      action: apply
+      targets: -target=azurerm_container_registry.this -target=azurerm_role_assignment.deployer_acr_push
+    secrets: inherit
+
+  # Pushes the image (and, if the environment already exists, rolls it out too).
+  image:
+    needs: registry
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      image_tag: ${{ github.sha }}
+
+  infrastructure:
+    needs: image
+    uses: ./.github/workflows/_terraform.yml
+    with:
+      environment: ${{ inputs.environment }}
+      action: apply
+    secrets: inherit
+
+  deploy:
+    needs: infrastructure
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      image_tag: ${{ github.sha }}

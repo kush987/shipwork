@@ -39,7 +39,7 @@ resource "azurerm_cdn_frontdoor_profile" "this" {
 }
 
 resource "azurerm_cdn_frontdoor_endpoint" "this" {
-  name                     = "${local.name}-${random_string.suffix.result}"
+  name                     = "${local.name}-${local.suffix}"
   cdn_frontdoor_profile_id = azurerm_cdn_frontdoor_profile.this.id
   tags                     = local.tags
 }

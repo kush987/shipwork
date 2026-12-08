@@ -1,15 +1,12 @@
 data "azurerm_client_config" "current" {}
 
-resource "random_string" "suffix" {
-  length  = 4
-  upper   = false
-  special = false
-}
-
 locals {
   name = "${var.project}-${var.environment}"
-  # Globally unique names (ACR, Key Vault, storage) allow only letters and digits.
-  flat = "${var.project}${var.environment}${random_string.suffix.result}"
+  # Globally unique names need a suffix. It is derived (not random) so an environment taken down and
+  # brought up again gets the same names, the same Front Door URL and the same Key Vault.
+  suffix = substr(sha1("${var.subscription_id}/${var.project}/${var.environment}"), 0, 4)
+  # ACR, Key Vault and storage names allow only letters and digits.
+  flat = "${var.project}${var.environment}${local.suffix}"
 
   tags = merge({ project = var.project, environment = var.environment, managed_by = "terraform" }, var.tags)
 

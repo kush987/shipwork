@@ -1,0 +1,90 @@
+# Runs Terraform for one environment: plan, apply (optionally -target'ed) or destroy.
+# Called by terraform.yml (merges to main, manual runs) and environment.yml (one-click up/down).
+name: Terraform (one environment)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      action:
+        description: plan | apply | destroy
+        type: string
+        required: true
+      targets:
+        description: Extra -target flags (apply only), e.g. to create just the registry first
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  terraform:
+    name: ${{ inputs.action }} (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: terraform-${{ inputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infra/terraform
+    env:
+      ENV: ${{ inputs.environment }}
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      TF_IN_AUTOMATION: "true"
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # Per-environment secrets, looked up by name (<NAME>_STAGING / <NAME>_PROD). A missing secret is
+      # empty and Terraform's validation stops the run — it never falls back to another environment's value.
+      TF_VAR_mongo_uri: ${{ secrets[format('MONGO_URI_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] }}
+      TF_VAR_data_encryption_key: ${{ secrets[format('DATA_ENCRYPTION_KEY_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] }}
+      TF_VAR_webhook_secret: ${{ secrets[format('WEBHOOK_SECRET_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] }}
+      TF_VAR_ops_token: ${{ secrets[format('OPS_TOKEN_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] }}
+      TF_VAR_centrifugo_api_key: ${{ secrets[format('CENTRIFUGO_API_KEY_{0}', inputs.environment == 'prod' && 'PROD' || 'STAGING')] }}
+      # Only used when create_atlas_cluster = true.
+      TF_VAR_atlas_org_id: ${{ vars.ATLAS_ORG_ID }}
+      MONGODB_ATLAS_CLIENT_ID: ${{ secrets.MONGODB_ATLAS_CLIENT_ID }}
+      MONGODB_ATLAS_CLIENT_SECRET: ${{ secrets.MONGODB_ATLAS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - run: terraform init -input=false -backend-config="envs/$ENV.backend.hcl"
+
+      - name: Plan
+        if: inputs.action == 'plan' || inputs.action == 'apply'
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          # shellcheck disable=SC2086 # TARGETS is a list of flags
+          terraform plan -input=false -var-file="envs/$ENV.tfvars" $TARGETS -out=tfplan
+          {
+            echo "### Terraform plan — $ENV ${TARGETS:+(targeted)}"
+            echo '```'
+            terraform show -no-color tfplan | grep -E '^\s*(#|Plan:|No changes)' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        if: inputs.action == 'apply'
+        run: terraform apply -input=false tfplan
+
+      - name: Destroy
+        if: inputs.action == 'destroy'
+        run: |
+          VARS=(-input=false -auto-approve "-var-file=envs/$ENV.tfvars" -var allow_destroy=true)
+          # Atlas only (create_atlas_cluster = true): lift termination protection first.
+          if terraform state list | grep -q '^mongodbatlas_advanced_cluster.this'; then
+            terraform apply "${VARS[@]}" -target=mongodbatlas_advanced_cluster.this
+          fi
+          terraform destroy "${VARS[@]}"
+          echo "### $ENV is down" >> "$GITHUB_STEP_SUMMARY"

@@ -207,3 +207,48 @@ variable "realtime_memory" {
   type    = string
   default = "1Gi"
 }
+
+# --- Secrets that must survive "down" and "up" -------------------------------------------------------
+# Set once per environment as GitHub secrets (<NAME>_<ENV>); see infra/README.md. Never change
+# data_encryption_key after first use: data encrypted with it becomes unreadable.
+
+variable "data_encryption_key" {
+  description = "Base64 32-byte key (openssl rand -base64 32). GitHub secret DATA_ENCRYPTION_KEY_<ENV>."
+  type        = string
+  sensitive   = true
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+/]{43}=$", var.data_encryption_key))
+    error_message = "data_encryption_key must be 32 random bytes, base64 (openssl rand -base64 32)."
+  }
+}
+
+variable "webhook_secret" {
+  description = "HMAC secret courier webhooks are signed with. GitHub secret WEBHOOK_SECRET_<ENV>."
+  type        = string
+  sensitive   = true
+  validation {
+    condition     = length(var.webhook_secret) >= 32
+    error_message = "webhook_secret must be at least 32 characters (openssl rand -hex 24)."
+  }
+}
+
+variable "ops_token" {
+  description = "Token for GET /api/health/load (x-ops-token). GitHub secret OPS_TOKEN_<ENV>."
+  type        = string
+  sensitive   = true
+  validation {
+    condition     = length(var.ops_token) >= 32
+    error_message = "ops_token must be at least 32 characters (openssl rand -hex 24)."
+  }
+}
+
+variable "centrifugo_api_key" {
+  description = "Centrifugo publish API key (workflows send it). Required once realtime_tenant is set. GitHub secret CENTRIFUGO_API_KEY_<ENV>."
+  type        = string
+  default     = ""
+  sensitive   = true
+  validation {
+    condition     = var.realtime_tenant == "" || length(var.centrifugo_api_key) >= 32
+    error_message = "With realtime_tenant set, centrifugo_api_key must be at least 32 characters (openssl rand -hex 24)."
+  }
+}

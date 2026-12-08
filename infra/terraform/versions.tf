@@ -23,8 +23,12 @@ terraform {
 provider "azurerm" {
   features {
     key_vault {
-      # Keep soft-deleted vaults recoverable; a destroy must not lose DATA_ENCRYPTION_KEY for good.
-      purge_soft_delete_on_destroy = false
+      # Secrets that must survive a down/up (DATA_ENCRYPTION_KEY, …) live in GitHub secrets, not only here,
+      # so "down" purges the vault: "up" can then recreate it under the same (derived) name right away.
+      purge_soft_delete_on_destroy          = true
+      purge_soft_deleted_secrets_on_destroy = true
+      recover_soft_deleted_key_vaults       = true
+      recover_soft_deleted_secrets          = true
     }
   }
   subscription_id     = var.subscription_id
